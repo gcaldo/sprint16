@@ -1,0 +1,24 @@
+RAW (10-min)
+count    26496.000000
+mean        14.070463
+std          9.211330
+min          0.000000
+25%          8.000000
+50%         13.000000
+75%         19.000000
+max        119.000000
+Name: num_orders, dtype: float64
+
+HOURLY
+count    4416.000000
+mean       84.422781
+std        45.023853
+min         0.000000
+25%        54.000000
+50%        78.000000
+75%       107.000000
+max       462.000000
+Name: num_orders, dtype: float64
+
+Raw n=26496, Hourly n=4416
+Raw max=119, Hourly max=462
