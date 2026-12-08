@@ -1,0 +1,43 @@
+@startuml
+!pragma layout smetana
+title Sweet Lift Taxi — Pipeline Components
+
+package "Data" {
+  [RawSeries\n(10-min)] as Raw
+  [HourlySeries] as Hourly
+  [FeatureRows] as Features
+}
+
+package "Preparation" {
+  [resample_hourly] as Resample
+  [build_features] as BuildFeat
+  [chronological_split] as Split
+}
+
+package "Models" {
+  [DummyBaselines] as Dummy
+  [LinearRegression] as Linear
+  [TreeEnsembles] as Trees
+}
+
+package "Evaluation" {
+  [ResidualDiagnostics] as Resid
+  [EvaluationResult] as Eval
+  [DecisionLog] as Log
+}
+
+Raw --> Resample
+Resample --> Hourly
+Hourly --> BuildFeat
+BuildFeat --> Features
+Features --> Split
+Split --> Dummy
+Split --> Linear
+Linear --> Resid
+Resid --> Trees : if rejected
+Dummy --> Eval
+Linear --> Eval : if accepted
+Trees --> Eval
+Eval --> Log
+
+@enduml

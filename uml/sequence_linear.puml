@@ -1,0 +1,25 @@
+@startuml
+title Linear Rejection Path — Sequence
+
+actor Analyst
+participant "Feature Matrix" as Feat
+participant "LinearModel" as Lin
+participant "ResidualDiagnostics" as Resid
+participant "DecisionLog" as Log
+participant "TreeEnsemble" as Tree
+
+Analyst -> Feat : chronological_split()
+Feat -> Lin : fit_linear(train)
+Lin -> Resid : compute residuals\n(vs fitted, vs time, hist)
+Resid -> Resid : check curvature/fan\nOR heavy skew\nOR peak MAD > best dummy
+
+alt linear_adequate == true
+  Resid -> Log : record "linear accepted"
+  Resid --> Analyst : ModelCandidate = Linear
+else linear rejected
+  Resid -> Log : record "linear discarded\nreason: ..."
+  Resid -> Tree : fit_tree(train, constraints)
+  Tree --> Analyst : ModelCandidate = Tree
+end
+
+@enduml

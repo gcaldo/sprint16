@@ -1,0 +1,43 @@
+@startuml
+title Forecasting Pipeline — Activity
+
+start
+:Load RawSeries (taxi.csv);
+:Resample to HourlySeries (sum);
+:Visualize + histogram + seasonal_decompose\n(period 24 & 168);
+:Build FeatureRows\n(lags 1/2/3/24, roll24, hour, dow, month);
+:Chronological split (final 10% test);
+
+partition "Baselines" {
+  :Fit DummyMedian, Lag1, Lag24, SeasonalNaive;
+  :Record dummy RMSE & peak MAD;
+}
+
+partition "Linear Check" {
+  :Fit LinearRegression on train;
+  :Generate ResidualDiagnostics;
+  if (curvature/fan OR heavy residual skew\nOR peak MAD worse than best dummy?) then (yes)
+    :Discard linear for core path;
+    :Record rejection reason in DecisionLog;
+  else (no)
+    :Accept linear as candidate;
+  endif
+}
+
+if (linear accepted?) then (yes)
+  :Evaluate linear on test;
+else (no)
+  :Fit constrained TreeEnsemble\n(RandomForest / GradientBoosting);
+  :Evaluate tree on test;
+endif
+
+:Compute EvaluationResult\n(RMSE, peak MAD, max positive residual);
+if (RMSE ≤ 48?) then (yes)
+  :Mark contractual gate passed;
+else (no)
+  :Mark gate failed — revise;
+endif
+:Write final DecisionLog entry;
+stop
+
+@enduml
