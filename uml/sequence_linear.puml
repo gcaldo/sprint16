@@ -11,7 +11,7 @@ participant "TreeEnsemble" as Tree
 Analyst -> Feat : chronological_split()
 Feat -> Lin : fit_linear(train)
 Lin -> Resid : compute residuals\n(vs fitted, vs time, hist)
-Resid -> Resid : check curvature/fan\nOR heavy skew\nOR peak MAD > best dummy
+Resid -> Resid : check curvature/fan\nOR heavy skew\nOR peak-hour MAD > best dummy
 
 alt linear_adequate == true
   Resid -> Log : record "linear accepted"

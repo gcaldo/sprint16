@@ -1,0 +1,31 @@
+# sprint16ML — portable conda env for TripleTen Sprint 16 (Sweet Lift Taxi)
+# Based on sprint15-env.yml (platform versions reported 2026-11-29).
+# statsmodels added for additive seasonal_decompose (periods 24 and 168).
+# libcxx 15 keeps matplotlib 3.3.4 loadable; current conda-forge libcxx
+# drops a C++ symbol that ft2font was built against.
+# Create with:
+#   conda env create -f sprint16-env.yml
+#   conda activate sprint16ML
+#   python -m ipykernel install --user --name sprint16ML --display-name "sprint16ML"
+name: sprint16ML
+channels:
+  - conda-forge
+dependencies:
+  - python=3.9.23
+  - libcxx=15.0.7
+  - numpy=1.21.2
+  - pandas=1.2.4
+  - scipy=1.10.1
+  - scikit-learn=0.24.1
+  - joblib=1.5.0
+  - matplotlib=3.3.4
+  - seaborn=0.11.1
+  - ipykernel
+  # Gradient boosting libraries (exact platform versions)
+  - lightgbm=3.3.1
+  - catboost=1.0.3
+  - py-xgboost=1.5.1
+  # Time series (compatible with pandas 1.2.4 / numpy 1.21.2)
+  - statsmodels=0.13.5
+  # Optional: useful for CatBoost Jupyter visualization
+  - ipywidgets>=7.0
