@@ -10,13 +10,13 @@ start
 
 partition "Baselines" {
   :Fit DummyMedian, Lag1, Lag24, SeasonalNaive;
-  :Record dummy RMSE & peak MAD;
+  :Record dummy RMSE & peak-hour MAD;
 }
 
 partition "Linear Check" {
   :Fit LinearRegression on train;
   :Generate ResidualDiagnostics;
-  if (curvature/fan OR heavy residual skew\nOR peak MAD worse than best dummy?) then (yes)
+  if (curvature/fan OR heavy residual skew\nOR peak-hour MAD worse than best dummy?) then (yes)
     :Discard linear for core path;
     :Record rejection reason in DecisionLog;
   else (no)
@@ -31,7 +31,7 @@ else (no)
   :Evaluate tree on test;
 endif
 
-:Compute EvaluationResult\n(RMSE, peak MAD, max positive residual);
+:Compute EvaluationResult\n(RMSE, peak-hour MAD, max positive residual);
 if (RMSE ≤ 48?) then (yes)
   :Mark contractual gate passed;
 else (no)

@@ -7,7 +7,7 @@
 
 ## Objective
 Predict hourly order counts (`num_orders`) one hour ahead from historical 10-minute data so the platform can stage drivers.  
-Contractual success: RMSE ≤ 48 on a chronological 10 % holdout.
+Contractual success: RMSE ≤ 48 on a chronological 10 % test set.
 
 ## Data
 - Source: `taxi.csv` (10-minute `num_orders`, 1 Mar 2018 – 31 Aug 2018, n = 26 496).
@@ -23,7 +23,7 @@ Contractual success: RMSE ≤ 48 on a chronological 10 % holdout.
   - Seasonal decomposition (additive, periods 24 and 168).
 - Feature set (first linearity check): lags 1/2/3/24, 24 h rolling mean, hour-of-day, day-of-week, month.
 - Model path (safe side first):
-  1. Dummy baselines: median, lag-1, lag-24, seasonal-naive (same hour previous day).
+  1. Dummy baselines: median, lag-1, lag-24, seasonal-naive (same hour previous week, lag-168).
   2. Linear regression on the feature set. Residual diagnostics decide adequacy.
   3. Linear rejected for core path if residual-vs-fitted shows curvature/fan **or** residual histogram heavily right-skewed **or** peak-hour MAD worse than best dummy.
   4. Constrained tree ensembles (RandomForest / GradientBoosting) on the same features if linear rejected.

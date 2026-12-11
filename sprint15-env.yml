@@ -1,0 +1,25 @@
+# sprint15ML — portable conda env for TripleTen Sprint 15 (Rusty Bargain)
+# Matches the versions reported by the TripleTen bootcamp platform (2026-11-29).
+# Create with:
+#   conda env create -f sprint15_env.yml
+#   conda activate sprint15ML
+#   python -m ipykernel install --user --name sprint15ML --display-name "sprint15ML"
+name: sprint15ML
+channels:
+  - conda-forge
+dependencies:
+  - python=3.9.23
+  - numpy=1.21.2
+  - pandas=1.2.4
+  - scipy=1.10.1
+  - scikit-learn=0.24.1
+  - joblib=1.5.0
+  - matplotlib=3.3.4
+  - seaborn=0.11.1
+  - ipykernel
+  # Gradient boosting libraries (exact platform versions)
+  - lightgbm=3.3.1
+  - catboost=1.0.3
+  - py-xgboost=1.5.1
+  # Optional: useful for CatBoost Jupyter visualization
+  - ipywidgets>=7.0
