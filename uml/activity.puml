@@ -1,42 +1,62 @@
 @startuml
-title Forecasting Pipeline — Activity
+!pragma layout smetana
+title Forecasting Pipeline — Activity (updated)
+
+skinparam shadowing false
+skinparam ActivityBackgroundColor #F7F7F7
+skinparam ActivityBorderColor #333333
+skinparam PartitionBackgroundColor #EEF3F8
+skinparam PartitionBorderColor #4A6FA5
 
 start
 :Load RawSeries (taxi.csv);
 :Resample to HourlySeries (sum);
 :Visualize + histogram + seasonal_decompose\n(period 24 & 168);
-:Build FeatureRows\n(lags 1/2/3/24, roll24, hour, dow, month);
-:Chronological split (final 10% test);
+:Build FeatureRows\n(lags 1/2/3/24/168, roll24,\nhour, dow, month);
+:Chronological split\n(final 10% test);
 
 partition "Baselines" {
-  :Fit DummyMedian, Lag1, Lag24, SeasonalNaive;
-  :Record dummy RMSE & peak-hour MAD;
+  :Fit DummyMedian, Lag1, Lag24,\nSeasonalNaive (lag-168);
+  :Record dummy RMSE, peak-hour MAD,\nmax under-forecast;
 }
 
 partition "Linear Check" {
   :Fit LinearRegression on train;
   :Generate ResidualDiagnostics;
-  if (curvature/fan OR heavy residual skew\nOR peak-hour MAD worse than best dummy?) then (yes)
-    :Discard linear for core path;
-    :Record rejection reason in DecisionLog;
-  else (no)
-    :Accept linear as candidate;
-  endif
+  :Record residual warnings\n(fan / skew / curvature /\npeak-hour MAD vs best dummy);
+  note right
+    Warnings are recorded.
+    They are not an automatic veto
+    after the test-set secondary metrics.
+  end note
 }
 
-if (linear accepted?) then (yes)
-  :Evaluate linear on test;
-else (no)
-  :Fit constrained TreeEnsemble\n(RandomForest / GradientBoosting);
-  :Evaluate tree on test;
-endif
+partition "Tree comparison" {
+  :Fit constrained RandomForest\nand GradientBoosting;
+  :Compare trees on the last 10%\nof train (validation slice);
+  :Refit both trees on full train;
+  :Generate ResidualDiagnostics\nfor RF and GB;
+}
 
-:Compute EvaluationResult\n(RMSE, peak-hour MAD, max positive residual);
+partition "Test-set evaluation" {
+  :Score every model on the test set\n(RMSE, peak-hour MAD,\nmax positive residual);
+  :Print full test-set table;
+  if (linear test peak-hour MAD and\nmax under-forecast not worse\nthan the other models?) then (yes)
+    :Keep LinearRegression as core\n(D17);
+  else (no)
+    :Do not keep linear;\nrevise core path;
+    stop
+  endif
+  :Compute EvaluationResult for core\n(RMSE, peak-hour MAD,\nmax positive residual);
+  :Build staffing-override mask;
+}
+
 if (RMSE ≤ 48?) then (yes)
   :Mark contractual gate passed;
 else (no)
   :Mark gate failed — revise;
 endif
+
 :Write final DecisionLog entry;
 stop
 

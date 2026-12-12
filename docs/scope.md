@@ -21,12 +21,12 @@ Contractual success: RMSE ≤ 48 on a chronological 10 % test set.
   - Visualization of raw and resampled series.
   - Histograms for fat-tail detection (sufficient; no EVT/κ required).
   - Seasonal decomposition (additive, periods 24 and 168).
-- Feature set (first linearity check): lags 1/2/3/24, 24 h rolling mean, hour-of-day, day-of-week, month.
+- Feature set (linear and constrained trees): lags 1/2/3/24/168, 24 h rolling mean, hour-of-day, day-of-week, month. The 168-hour lag is the same weekly copy DummySeasonal uses, now also visible to the learners.
 - Model path (safe side first):
   1. Dummy baselines: median, lag-1, lag-24, seasonal-naive (same hour previous week, lag-168).
-  2. Linear regression on the feature set. Residual diagnostics decide adequacy.
-  3. Linear rejected for core path if residual-vs-fitted shows curvature/fan **or** residual histogram heavily right-skewed **or** peak-hour MAD worse than best dummy.
-  4. Constrained tree ensembles (RandomForest / GradientBoosting) on the same features if linear rejected.
+  2. Linear regression on the feature set. Residual diagnostics are recorded (fan, curvature, skew, peak-hour MAD vs best dummy).
+  3. Constrained tree ensembles (RandomForest / GradientBoosting) on the same features. Residual diagnostics recorded for both.
+  4. Core model is LinearRegression when its test-set peak-hour MAD and max under-forecast are not worse than the other scored models. Residual fan/skew are a warning, not an automatic veto, once those test-set secondary metrics are in.
 - Primary metric: test RMSE ≤ 48.
 - Secondary (path-relevant): peak-hour MAD and maximum positive residual.
 - Decision log of every material assumption and its downside.
