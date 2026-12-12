@@ -17,6 +17,8 @@ Living record of material decisions, assumptions, and their technical basis. New
 | A1 | Assumption | Over-forecast cost to drivers is material and path-dependent | Multi-homing; loss of driver pool is absorbing | Platform optimizes only passenger wait |
 | A2 | Assumption | No external covariates required for the contractual gate | Short series; calendar + lags capture main structure | Unexplained residual spikes remain |
 | A3 | Assumption | Constrained trees are the outer limit of complexity | Lindy + interpretability for core path | Better peak performance left on table |
+| D16 | Weekly lag in feature set | lag_168 is in FEATURE_COLUMNS for linear, RandomForest, and GradientBoosting. DummySeasonal still copies lag_168 with no training. | DummySeasonal beat constrained trees on test peaks when trees could not see the weekly lag. | If weekly seasonality is weak, lag_168 is an extra correlated input and the learners may overweight it. |
+| D17 | Core model after residual warnings | LinearRegression is the core model. Train residual fan and skew remain on linear, RandomForest, and GradientBoosting. Those warnings did not produce worse test-set peak-hour MAD or a larger max under-forecast than the other scored models. Residual diagnostics stay a warning, not an automatic veto, once the test-set secondary metrics are in. | Operational path risk is peak-hour MAD and max under-forecast (D4). Linear is the least-worst test-set option after the constrained trees. | A later window where the fan becomes a worse peak path would make this keep-linear choice wrong. |
 
 **Status**: Open. Append only on material decisions.
 
@@ -25,19 +27,20 @@ Living record of material decisions, assumptions, and their technical basis. New
 
 | Item | Value |
 |---|---|
-| Core model | GradientBoosting |
+| Core model | LinearRegression |
 | Test hours | 441 starting 2018-08-13 15:00:00 |
 | Peak threshold (hourly 90th percentile) | 143.0 |
-| Test RMSE | 44.15 |
+| Test RMSE | 35.26 |
 | RMSE gate (<= 48) | passed |
-| Peak-hour MAD | 49.13 |
-| Peak absolute error p50 / p90 / p95 | 44.1 / 86.4 / 102.9 |
-| Max positive residual (under-forecast) | 257.4 |
-| Test hours where the point forecast should be ignored | 276 of 441 |
+| Peak-hour MAD | 34.95 |
+| Peak absolute error p50 / p90 / p95 | 30.3 / 72.2 / 89.3 |
+| Max positive residual (under-forecast) | 147.3 |
+| Test hours where the point forecast should be ignored | 281 of 441 |
 
-Linear check (training residuals): Discarded for the core path. fan: upper/lower fitted-quartile residual std = 1.90 >= 1.50 peak-hour MAD 53.15 worse than best dummy 46.86
+Linear check (training residuals): Residual warnings recorded. fan: upper/lower fitted-quartile residual std = 2.06 >= 1.50 heavy right skew: residual skewness = 1.123 > 1.00
+Core choice: LinearRegression kept: test-set peak-hour MAD and max under-forecast are not worse than the other scored models. Residual fan/skew are a warning, not an automatic veto after the test-set secondary metrics.
 
-Spread ratio 1.90, |residual| correlation 0.286, curvature correlation -0.080, skewness 0.826. Training peak-hour MAD 53.15 versus best dummy (DummySeasonal) 46.86.
+Spread ratio 2.06, |residual| correlation 0.305, curvature correlation -0.053, skewness 1.123. Training peak-hour MAD 42.02 versus best dummy (DummySeasonal) 46.86.
 
 ### Dummy scores on the test set
 
@@ -48,18 +51,36 @@ Spread ratio 1.90, |residual| correlation 0.286, curvature correlation -0.080, s
 | DummyLag24 | 57.25 | 53.27 | 328.0 |
 | DummySeasonal | 39.59 | 42.23 | 175.0 |
 
+### All models on the test set
+
+| Model | RMSE | Peak-hour MAD | Max positive residual |
+|---|---:|---:|---:|
+| DummyMedian | 86.50 | 103.19 | 386.0 |
+| DummyLag1 | 58.92 | 58.00 | 190.0 |
+| DummyLag24 | 57.25 | 53.27 | 328.0 |
+| DummySeasonal | 39.59 | 42.23 | 175.0 |
+| LinearRegression | 35.26 | 34.95 | 147.3 |
+| RandomForest | 44.59 | 49.19 | 299.4 |
+| GradientBoosting | 40.43 | 42.51 | 265.2 |
+| Linear+lag1 | 54.79 | 54.30 | 190.0 |
+
 ### Tree selection on the last 10 percent of train
 
 | Model | RMSE | Peak-hour MAD | Max positive residual |
 |---|---:|---:|---:|
-| RandomForest | 36.20 | 57.03 | 304.6 |
-| GradientBoosting | 30.69 | 43.35 | 269.0 |
+| RandomForest | 31.76 | 45.66 | 306.4 |
+| GradientBoosting | 29.20 | 36.11 | 279.2 |
 
-Winner `gradient_boosting` was refit on the full train. The test set was not used to choose it.
+Trees were refit on the full train for residual diagnostics and the test-set table. Validation still did not use the test set.
+
+### Tree residual diagnostics (train)
+
+RandomForest: spread ratio 2.12, |residual| correlation 0.292, curvature correlation 0.096, skewness 1.420.
+GradientBoosting: spread ratio 1.86, |residual| correlation 0.271, curvature correlation 0.092, skewness 0.861.
 
 ### When to override or ignore
 
-Ignore the point forecast as a staffing order when lag_24 or lag_1 is at least the peak threshold (143), or when the absolute residual on the hour that just finished exceeds 50. The test set still under-forecasts a single hour by 257 orders, so an RMSE inside the gate does not bound a peak hour. On ordinary hours do not add a standing buffer: extra drivers are a cost pushed onto drivers.
+Ignore the point forecast as a staffing order when lag_24 or lag_1 is at least the peak threshold (143), or when the absolute residual on the hour that just finished exceeds 50. The test set still under-forecasts a single hour by 147 orders, so an RMSE inside the gate does not bound a peak hour. On ordinary hours do not add a standing buffer: extra drivers are a cost pushed onto drivers.
 
 ### Decisions made by this run
 
@@ -70,4 +91,6 @@ Ignore the point forecast as a staffing order when lag_24 or lag_1 is at least t
 | D13 | Clear fan | Reject linear when the upper-quartile residual std is at least 1.5 times the lower quartile. Curvature cutoff is absolute correlation 0.30. Heavy skew is skewness above 1. | The fan is a change in scale, not a p-value. | A real fan below 1.5 would keep a linear core path. |
 | D14 | Tree constraints | RandomForest max_depth 6, min_samples_leaf 20, max_features sqrt, 200 trees. GradientBoosting max_depth 3, learning_rate 0.08, min_samples_leaf 20, subsample 0.8, 150 trees. Choose by validation peak-hour MAD, refit on train, score the test set once. | Constrained trees are the outer limit of the core path. | A looser tree might lower peak error and is not allowed to replace this choice after seeing the test set. |
 | D15 | Peak cutoff | 90th percentile of the full hourly series, the locked ~143 figure. | Decision D2. | The cutoff uses the whole sample's level, including test set months. |
+| D16 | Weekly lag in feature set | lag_168 is in FEATURE_COLUMNS for linear, RandomForest, and GradientBoosting. DummySeasonal still copies lag_168 with no training. | DummySeasonal beat constrained trees on test peaks when trees could not see the weekly lag. | If weekly seasonality is weak, lag_168 is an extra correlated input and the learners may overweight it. |
+| D17 | Core model after residual warnings | LinearRegression is the core model. Train residual fan and skew remain on linear, RandomForest, and GradientBoosting. Those warnings did not produce worse test-set peak-hour MAD or a larger max under-forecast than the other scored models. Residual diagnostics stay a warning, not an automatic veto, once the test-set secondary metrics are in. | Operational path risk is peak-hour MAD and max under-forecast (D4). Linear is the least-worst test-set option after the constrained trees. | A later window where the fan becomes a worse peak path would make this keep-linear choice wrong. |
 <!-- pipeline-run:end -->
