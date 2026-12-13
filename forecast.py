@@ -79,6 +79,12 @@ TREE_CONSTRAINTS = {
     },
 }
 
+# Short chronological grid. Current locked settings stay inside the grid.
+RF_MAX_DEPTHS = (4, 6, 8)
+RF_MIN_SAMPLES_LEAF = (10, 20, 40)
+GB_MAX_DEPTHS = (2, 3, 4)
+GB_LEARNING_RATES = (0.05, 0.08, 0.10)
+
 RUN_START = "<!-- pipeline-run:start -->"
 RUN_END = "<!-- pipeline-run:end -->"
 
@@ -185,6 +191,31 @@ def chronological_split(features, hourly, test_fraction):
     return train, test, test_start, n_test
 
 
+def prevalidation_split(train):
+    """Split train into the fit window and the last chronological validation slice.
+
+    The validation slice is the last VALIDATION_FRACTION of train. The fit window
+    is every earlier train hour. Peak cutoffs and model selection use only this
+    fit window; the validation slice is scored, not used to set the cutoff.
+    """
+    n_valid = int(len(train) * VALIDATION_FRACTION)
+    if n_valid < 1:
+        raise ValueError("validation window is empty")
+    valid_start = train.index[-n_valid]
+    fit = train.loc[train.index < valid_start]
+    valid = train.loc[train.index >= valid_start]
+    if fit.empty or valid.empty:
+        raise ValueError("validation split produced an empty slice")
+    if fit.index.max() >= valid.index.min():
+        raise ValueError("validation split is not chronological")
+    return fit, valid, valid_start
+
+
+def peak_threshold_from_fit(fit):
+    """90th percentile of hourly orders on the pre-validation fit window."""
+    return float(fit["target"].quantile(PEAK_QUANTILE))
+
+
 def fit_dummy(train, kind):
     """No-training baselines. Seasonal naive is lag 168 (same hour a week ago)."""
     if kind == "median":
@@ -198,21 +229,29 @@ def fit_dummy(train, kind):
     raise ValueError("unknown dummy kind: %s" % kind)
 
 
-def fit_linear(train):
-    """Fit linear regression and return residual diagnostics on the training rows."""
+def fit_linear_model(train):
+    """Fit unregularized linear regression on the locked feature columns."""
     estimator = LinearRegression()
     estimator.fit(train[FEATURE_COLUMNS], train["target"])
-    model = SklearnModel("LinearRegression", estimator)
+    return SklearnModel("LinearRegression", estimator)
+
+
+def fit_linear(train):
+    """Fit linear regression and return residual diagnostics on the training rows."""
+    model = fit_linear_model(train)
     diagnostics = residual_diagnostics(train["target"].to_numpy(dtype=float), model.predict(train))
     return model, diagnostics
 
 
-def fit_tree(train, kind):
-    """Fit one constrained tree ensemble on the locked feature columns."""
+def fit_tree(train, kind, overrides=None, name=None):
+    """Fit one constrained tree ensemble. Overrides replace only the grid fields."""
     spec = TREE_CONSTRAINTS[kind]
-    estimator = spec["estimator"](**spec["params"])
+    params = dict(spec["params"])
+    if overrides:
+        params.update(overrides)
+    estimator = spec["estimator"](**params)
     estimator.fit(train[FEATURE_COLUMNS], train["target"])
-    return SklearnModel(spec["name"], estimator)
+    return SklearnModel(name or spec["name"], estimator)
 
 
 def residual_diagnostics(y, yhat):
@@ -264,46 +303,83 @@ def rejection_reasons(diagnostics, linear_peak_mad, best_dummy_peak_mad):
     return reasons
 
 
-def keep_linear_as_core(linear_test, other_results):
-    """Keep linear when test-set peak-hour MAD and max under-forecast are not worse.
+def rank_key(result):
+    """Validation ranking, written before the scores are read. Lower is better."""
+    return (result["peak_mad"], result["rmse"], result["max_positive_residual"])
 
-    Residual fan and skew are warnings. Once the test-set secondary metrics are
-    in, those warnings are not an automatic veto.
+
+def score_validation(fit, valid, peak_threshold):
+    """Fit every candidate on the fit window and score the validation slice.
+
+    The test set is not used. Grid rows keep the settings that produced them.
     """
-    for result in other_results:
-        if linear_test["peak_mad"] > result["peak_mad"]:
-            return False
-        if linear_test["max_positive_residual"] > result["max_positive_residual"]:
-            return False
-    return True
+    rows = []
+    for kind in ("median", "lag1", "lag24", "seasonal"):
+        model = fit_dummy(fit, kind)
+        result = evaluate(model, valid, peak_threshold)
+        result["family"] = "dummy"
+        result["kind"] = kind
+        result["params"] = {}
+        rows.append(result)
+
+    linear = fit_linear_model(fit)
+    result = evaluate(linear, valid, peak_threshold)
+    result["family"] = "linear"
+    result["kind"] = "linear"
+    result["params"] = {}
+    rows.append(result)
+
+    for depth in RF_MAX_DEPTHS:
+        for leaf in RF_MIN_SAMPLES_LEAF:
+            params = {"max_depth": depth, "min_samples_leaf": leaf}
+            name = "RandomForest d=%d leaf=%d" % (depth, leaf)
+            model = fit_tree(fit, "random_forest", params, name=name)
+            result = evaluate(model, valid, peak_threshold)
+            result["family"] = "random_forest"
+            result["kind"] = "random_forest"
+            result["params"] = params
+            rows.append(result)
+
+    for depth in GB_MAX_DEPTHS:
+        for rate in GB_LEARNING_RATES:
+            params = {"max_depth": depth, "learning_rate": rate}
+            name = "GradientBoosting d=%d lr=%.2f" % (depth, rate)
+            model = fit_tree(fit, "gradient_boosting", params, name=name)
+            result = evaluate(model, valid, peak_threshold)
+            result["family"] = "gradient_boosting"
+            result["kind"] = "gradient_boosting"
+            result["params"] = params
+            rows.append(result)
+    return rows
 
 
-def select_tree(train, peak_threshold):
-    """Pick the tree on a chronological slice of train, then refit on all of train.
+def choose_validation_winners(rows):
+    """Pick the forecast, the RandomForest row, and the GradientBoosting row."""
+    forecast = min(rows, key=rank_key)
+    rf_row = min((row for row in rows if row["family"] == "random_forest"), key=rank_key)
+    gb_row = min((row for row in rows if row["family"] == "gradient_boosting"), key=rank_key)
+    return forecast, rf_row, gb_row
 
-    The test set is not used for this choice.
-    """
-    n_valid = int(len(train) * VALIDATION_FRACTION)
-    if n_valid < 1:
-        raise ValueError("validation window is empty")
-    valid_start = train.index[-n_valid]
-    core = train.loc[train.index < valid_start]
-    valid = train.loc[train.index >= valid_start]
-    scores = {}
-    for kind in TREE_CONSTRAINTS:
-        candidate = fit_tree(core, kind)
-        scores[kind] = evaluate(candidate, valid, peak_threshold)
-    winner = min(scores, key=lambda kind: (scores[kind]["peak_mad"], scores[kind]["rmse"]))
-    return fit_tree(train, winner), scores, winner
+
+def refit_candidate(train, row):
+    """Refit one validation winner on the full train set."""
+    if row["family"] == "dummy":
+        return fit_dummy(train, row["kind"])
+    if row["family"] == "linear":
+        return fit_linear_model(train)
+    return fit_tree(train, row["kind"], row["params"], name=row["name"])
 
 
 def evaluate(model, frame, peak_threshold):
-    """RMSE, peak-hour MAD, and the worst under-forecast. Residual = actual - predicted."""
+    """RMSE, peak-hour MAD, and the worst under-forecast. Residual = actual - predicted.
+
+    A peak hour is volume only: target at least the fit-window cutoff.
+    """
     y = frame["target"].to_numpy(dtype=float)
     yhat = np.asarray(model.predict(frame), dtype=float)
     resid = y - yhat
     abs_error = np.abs(resid)
-    peak = (y >= peak_threshold) | (abs_error > PEAK_ABS_RESIDUAL)
+    peak = y >= peak_threshold
     if not peak.any():
         raise ValueError("peak set is empty")
     peak_abs = abs_error[peak]
@@ -357,7 +433,7 @@ def save_time_series(raw, hourly, path):
 def save_histogram(hourly, peak_threshold, path):
     fig, ax = plt.subplots(figsize=(8, 4))
     ax.hist(hourly["num_orders"], bins=40)
-    ax.axvline(peak_threshold, color="C1", label="90th percentile %.0f" % peak_threshold)
+    ax.axvline(peak_threshold, color="C1", label="series 90th percentile %.0f" % peak_threshold)
     ax.set_title("Hourly num_orders")
     ax.set_xlabel("num_orders")
     ax.legend()
@@ -552,6 +628,12 @@ def run_contract_checks():
     result = evaluate(ConstantModel("DummyMedian", 0.0), scored, peak_threshold=50)
     if result["n_peak"] != 1 or result["peak_mad"] != 100 or result["max_positive_residual"] != 100:
         raise AssertionError("evaluate mis-counted the peak error")
+    quiet = pd.DataFrame(
+        {"target": [10.0, 80.0], "lag_1": [0.0, 0.0], "lag_24": [0.0, 0.0], "lag_168": [0.0, 0.0]}
+    )
+    quiet_result = evaluate(ConstantModel("DummyMedian", 80.0), quiet, peak_threshold=50)
+    if quiet_result["n_peak"] != 1:
+        raise AssertionError("peak hours must be volume only")
 
     fan = rejection_reasons(
         {"curvature_corr": 0.0, "spread_ratio": 2.0, "skewness": 0.2}, 10, 12
@@ -616,7 +698,11 @@ def _run_body(context):
         "|---|---|",
         "| Core model | %s |" % core["name"],
         "| Test hours | %d starting %s |" % (context["n_test"], context["test_start"]),
-        "| Peak threshold (hourly 90th percentile) | %.1f |" % context["peak_threshold"],
+        "| Series 90th percentile (descriptive) | %.1f |" % context["series_p90"],
+        "| Pre-validation fit window | %d hours, %s to %s |"
+        % (context["n_fit"], context["fit_window_start"], context["fit_window_end"]),
+        "| Peak threshold (90th percentile of fit-window orders) | %.1f |"
+        % context["peak_threshold"],
         "| Test RMSE | %.2f |" % core["rmse"],
         "| RMSE gate (<= %.0f) | %s |" % (RMSE_GATE, gate),
         "| Peak-hour MAD | %.2f |" % core["peak_mad"],
@@ -627,7 +713,7 @@ def _run_body(context):
         % (context["n_override"], core["n"]),
         "",
         "Linear check (training residuals): %s" % linear_line,
-        "Core choice: %s. Residual fan/skew are a warning, not an automatic veto after the test-set secondary metrics."
+        "Core choice: %s. Residual fan/skew are a warning. They do not choose the model, and they are not rechecked against the test set."
         % context["core_choice"],
         "",
         "Spread ratio %.2f, |residual| correlation %.3f, curvature correlation %.3f, skewness %.3f. Training peak-hour MAD %.2f versus best dummy (%s) %.2f."
@@ -641,26 +727,26 @@ def _run_body(context):
             context["best_dummy_peak_mad"],
         ),
         "",
+        "### Validation scores",
+        "",
+        "Every candidate was fit on the pre-validation fit window and scored on the last 10 percent of train. Ranking is peak-hour MAD, then RMSE, then max positive residual.",
+        "",
+        _metric_table(context["validation_rows"]),
+        "",
+        "Validation forecast: %s. RandomForest winner: %s. GradientBoosting winner: %s."
+        % (context["forecast_name"], context["rf_name"], context["gb_name"]),
+        "",
         "### Dummy scores on the test set",
         "",
         dummy_rows,
         "",
-        "### All models on the test set",
+        "### Selected models on the test set",
         "",
         all_test_rows,
         "",
+        "The test set was scored after validation selection. Grid rows that lost stay on the validation table only.",
+        "",
     ]
-    if context["tree_scores"] is not None:
-        lines.extend(
-            [
-                "### Tree selection on the last 10 percent of train",
-                "",
-                _metric_table(list(context["tree_scores"].values())),
-                "",
-                "Trees were refit on the full train for residual diagnostics and the test-set table. Validation still did not use the test set.",
-                "",
-            ]
-        )
     if context.get("tree_diagnostics"):
         lines.extend(["### Tree residual diagnostics (train)", ""])
         for name, diag in context["tree_diagnostics"].items():
@@ -688,10 +774,15 @@ def _run_body(context):
             "| D11 | Feature alignment | Target is num_orders at hour t. lag_k is t-k. Rolling mean is the prior 24 hours, excluding t. Calendar fields are hour t. | The hour being staffed is known; its orders are not. | A one-hour shift in the calendar columns would staff the wrong clock hour. |",
             "| D12 | Seasonal naive | Same hour one week ago: y[t-168] on the hourly grid (lag_168). Distinct from lag-24 (yesterday). | Weekly seasonality from decomposition; avoids a duplicate of lag-24. | A weak weekly signal would make this baseline uninformative. |",
             "| D13 | Clear fan | Reject linear when the upper-quartile residual std is at least 1.5 times the lower quartile. Curvature cutoff is absolute correlation 0.30. Heavy skew is skewness above 1. | The fan is a change in scale, not a p-value. | A real fan below 1.5 would keep a linear core path. |",
-            "| D14 | Tree constraints | RandomForest max_depth 6, min_samples_leaf 20, max_features sqrt, 200 trees. GradientBoosting max_depth 3, learning_rate 0.08, min_samples_leaf 20, subsample 0.8, 150 trees. Choose by validation peak-hour MAD, refit on train, score the test set once. | Constrained trees are the outer limit of the core path. | A looser tree might lower peak error and is not allowed to replace this choice after seeing the test set. |",
-            "| D15 | Peak cutoff | 90th percentile of the full hourly series, the locked ~143 figure. | Decision D2. | The cutoff uses the whole sample's level, including test set months. |",
+            "| D14 | Tree constraints | Earlier run used one fixed setting per tree family. | Constrained trees are the outer limit of the core path. | A single unsearched setting could hide a better constrained fit. |",
+            "| D19 | Volume-only peaks | Peak-hour MAD uses hours whose volume is at least the fit-window cutoff. A large residual does not make an hour a peak. | Every model must be scored on the same hours. | A quiet hour with a large miss is reported by max under-forecast, not by peak-hour MAD. |",
+            "| D20 | Validation selection | Fit dummies, linear regression, and the RandomForest and GradientBoosting grids on the fit window. Rank validation peak-hour MAD, then RMSE, then max positive residual. Refit the forecast and the winning tree rows on full train. Score the test set once. | The test set is the final unbiased score. | A later validation window could rank the candidates differently. |",
+            "| D15 | Peak cutoff | Earlier run used the 90th percentile of the full hourly series, the ~143 figure. | Decision D2. | That cutoff used the whole sample's level, including test set months. |",
+            "| D18 | Scoring peak cutoff | 90th percentile of hourly orders on the pre-validation fit window. The fit window is train before the last 10 percent of train. Validation and test hours do not set the cutoff. | Peak-hour scores compare models. A cutoff taken from the full series would let validation and test volume define the peaks being scored. A cutoff taken from all of train would let the validation slice define the peaks used to score that same slice. The fit window is the sample the selection models are allowed to see when the cutoff is fixed. | On a rising series this cutoff sits below the full-series 90th percentile, so more of the later busy hours count as peaks. |",
             "| D16 | Weekly lag in feature set | lag_168 is in FEATURE_COLUMNS for linear, RandomForest, and GradientBoosting. DummySeasonal still copies lag_168 with no training. | DummySeasonal beat constrained trees on test peaks when trees could not see the weekly lag. | If weekly seasonality is weak, lag_168 is an extra correlated input and the learners may overweight it. |",
-            "| D17 | Core model after residual warnings | LinearRegression is the core model. Train residual fan and skew remain on linear, RandomForest, and GradientBoosting. Those warnings did not produce worse test-set peak-hour MAD or a larger max under-forecast than the other scored models. Residual diagnostics stay a warning, not an automatic veto, once the test-set secondary metrics are in. | Operational path risk is peak-hour MAD and max under-forecast (D4). Linear is the least-worst test-set option after the constrained trees. | A later window where the fan becomes a worse peak path would make this keep-linear choice wrong. |",
+            "| D17 | Core model after residual warnings | Earlier run kept LinearRegression because its test-set peak-hour MAD and max under-forecast were not worse than the other scored models. | That choice used the test set. | A test-set choice makes the reported test score optimistic. |",
+            "| D21 | Forecast from validation | The reported forecast is %s, the lowest validation row under the ranking in D20. | Selection uses the last 10 percent of train. | The test score does not reopen this choice. |"
+            % context["forecast_name"],
             "",
         ]
     )
@@ -707,18 +798,22 @@ def main():
         raise ValueError("hourly months fall outside March-August")
 
     PLOT_DIR.mkdir(exist_ok=True)
-    peak_threshold = float(hourly["num_orders"].quantile(PEAK_QUANTILE))
+    series_p90 = float(hourly["num_orders"].quantile(PEAK_QUANTILE))
     save_time_series(raw, hourly, PLOT_DIR / "time_series_raw_hourly.png")
-    save_histogram(hourly, peak_threshold, PLOT_DIR / "histograms.png")
+    save_histogram(hourly, series_p90, PLOT_DIR / "histograms.png")
     save_decompose(hourly, 24, PLOT_DIR / "seasonal_decompose_24h.png")
     save_decompose(hourly, 168, PLOT_DIR / "seasonal_decompose_168h.png")
 
     features = build_features(hourly)
     train, test, test_start, n_test = chronological_split(features, hourly, TEST_FRACTION)
+    fit_window, valid, valid_start = prevalidation_split(train)
+    peak_threshold = peak_threshold_from_fit(fit_window)
+
+    validation_rows = score_validation(fit_window, valid, peak_threshold)
+    forecast_row, rf_row, gb_row = choose_validation_winners(validation_rows)
 
     dummies = [fit_dummy(train, kind) for kind in ("median", "lag1", "lag24", "seasonal")]
     dummy_train = [(model, evaluate(model, train, peak_threshold)) for model in dummies]
-    dummy_test = [(model, evaluate(model, test, peak_threshold)) for model in dummies]
     best_dummy_model, best_dummy_eval = min(dummy_train, key=lambda pair: pair[1]["peak_mad"])
 
     linear, diagnostics = fit_linear(train)
@@ -731,11 +826,11 @@ def main():
         diagnostics, PLOT_DIR / "residual_spread_vs_fitted_binned.png"
     )
 
-    _, tree_scores, tree_winner = select_tree(train, peak_threshold)
-    rf = fit_tree(train, "random_forest")
-    gb = fit_tree(train, "gradient_boosting")
+    rf = refit_candidate(train, rf_row)
+    gb = refit_candidate(train, gb_row)
+    core_model = refit_candidate(train, forecast_row)
     tree_diagnostics = {}
-    for model in (rf, gb):
+    for model, plot_name in ((rf, "RandomForest"), (gb, "GradientBoosting")):
         diag = residual_diagnostics(
             train["target"].to_numpy(dtype=float),
             model.predict(train),
@@ -744,40 +839,32 @@ def main():
         save_residual_plots(
             train.index,
             diag,
-            PLOT_DIR / ("residual_diagnostics_%s.png" % model.name),
+            PLOT_DIR / ("residual_diagnostics_%s.png" % plot_name),
         )
         save_residual_spread_vs_fitted(
             diag,
-            PLOT_DIR / ("residual_spread_compare_%s_vs_linear.png" % model.name),
+            PLOT_DIR / ("residual_spread_compare_%s_vs_linear.png" % plot_name),
             compare_diagnostics=diagnostics,
             label=model.name,
             compare_label="LinearRegression",
         )
 
+    dummy_test = [(model, evaluate(model, test, peak_threshold)) for model in dummies]
     linear_test = evaluate(linear, test, peak_threshold)
     rf_test = evaluate(rf, test, peak_threshold)
     gb_test = evaluate(gb, test, peak_threshold)
-    scored = [item[1] for item in dummy_test] + [linear_test, rf_test, gb_test]
-    others = [row for row in scored if row["name"] != linear.name]
-    if not keep_linear_as_core(linear_test, others):
-        raise RuntimeError(
-            "linear is worse than another scored model on test-set peak-hour MAD or max under-forecast"
+    all_test = [item[1] for item in dummy_test] + [linear_test, rf_test, gb_test]
+    core = evaluate(core_model, test, peak_threshold)
+    core_choice = (
+        "%s selected on validation: peak-hour MAD %.2f, RMSE %.2f, max under-forecast %.1f"
+        % (
+            forecast_row["name"],
+            forecast_row["peak_mad"],
+            forecast_row["rmse"],
+            forecast_row["max_positive_residual"],
         )
-    core_model = linear
-    core_choice = "LinearRegression kept: test-set peak-hour MAD and max under-forecast are not worse than the other scored models"
-    core = linear_test
+    )
     override = staffing_override_mask(core_model, train, test, peak_threshold)
-    yhat_override = linear.predict(test).copy()
-    yhat_override[override] = test["lag_1"].to_numpy(dtype=float)[override]
-
-    class OverrideModel:
-        name = "Linear+lag1"
-
-        def predict(self, frame):
-            return yhat_override
-
-    override_test = evaluate(OverrideModel(), test, peak_threshold)
-    all_test = scored + [override_test]
     override_text = (
         "Ignore the point forecast as a staffing order when lag_24 or lag_1 is at least "
         "the peak threshold (%.0f), or when the absolute residual on the hour that just "
@@ -792,6 +879,12 @@ def main():
         "n_test": n_test,
         "test_start": test_start,
         "peak_threshold": peak_threshold,
+        "fit_window_start": fit_window.index[0],
+        "fit_window_end": fit_window.index[-1],
+        "n_fit": int(len(fit_window)),
+        "valid_start": valid_start,
+        "n_valid": int(len(valid)),
+        "series_p90": series_p90,
         "n_override": int(override.sum()),
         "rejected": bool(reasons),
         "reasons": reasons,
@@ -801,8 +894,10 @@ def main():
         "best_dummy_peak_mad": best_dummy_eval["peak_mad"],
         "dummy_test": dummy_test,
         "all_test": all_test,
-        "tree_scores": tree_scores,
-        "tree_winner": tree_winner,
+        "validation_rows": validation_rows,
+        "forecast_name": forecast_row["name"],
+        "rf_name": rf_row["name"],
+        "gb_name": gb_row["name"],
         "tree_diagnostics": tree_diagnostics,
         "core_choice": core_choice,
         "override_text": override_text,
@@ -811,10 +906,25 @@ def main():
 
     print("Raw rows: %d. Hourly rows: %d." % (len(raw), len(hourly)))
     print("Test: %d hours starting %s." % (n_test, test_start))
-    print("Peak threshold (hourly 90th percentile): %.1f" % peak_threshold)
-    print("Dummy test-set scores:")
-    for _, result in dummy_test:
+    print(
+        "Pre-validation fit window: %d hours from %s to %s."
+        % (len(fit_window), fit_window.index[0], fit_window.index[-1])
+    )
+    print("Validation: %d hours starting %s." % (len(valid), valid_start))
+    print("Series 90th percentile (descriptive only): %.1f" % series_p90)
+    print(
+        "Peak threshold (90th percentile of fit-window orders): %.1f"
+        % peak_threshold
+    )
+    seasonal_train = next(result for model, result in dummy_train if model.name == "DummySeasonal")
+    print("DummySeasonal train RMSE %.2f. Train peak-hour MAD %.2f." % (seasonal_train["rmse"], seasonal_train["peak_mad"]))
+    print("Validation scores:")
+    for result in validation_rows:
         print("  " + _fmt(result))
+    print(
+        "Validation forecast: %s. RandomForest winner: %s. GradientBoosting winner: %s."
+        % (forecast_row["name"], rf_row["name"], gb_row["name"])
+    )
     print("Linear training RMSE %.2f." % linear_train["rmse"])
     print(
         "Linear training peak-hour MAD %.2f vs best dummy %s %.2f."
@@ -835,21 +945,17 @@ def main():
             print("  - " + reason)
     else:
         print("No linear residual warning fired.")
-    print("Tree validation scores:")
-    for result in tree_scores.values():
-        print("  " + _fmt(result))
     for name, diag in tree_diagnostics.items():
         print(
             "%s diagnostics: spread ratio %.2f, fan corr %.3f, curvature corr %.3f, skew %.3f."
             % (name, diag["spread_ratio"], diag["fan_corr"], diag["curvature_corr"], diag["skewness"])
         )
-    print("All models on the test set:")
+    print("Dummy test-set scores:")
+    for _, result in dummy_test:
+        print("  " + _fmt(result))
+    print("Selected models on the test set:")
     for result in all_test:
         print("  " + _fmt(result))
-    print(
-        "Linear+lag1 replaces the linear forecast with lag_1 on %d of %d masked test hours."
-        % (int(override.sum()), core["n"])
-    )
     print(core_choice)
     print("Core model on the test set: " + _fmt(core))
     print("RMSE gate (<= %.0f): %s" % (RMSE_GATE, "passed" if core["meets_rmse_gate"] else "FAILED"))

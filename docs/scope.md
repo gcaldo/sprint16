@@ -13,7 +13,7 @@ Contractual success: RMSE ≤ 48 on a chronological 10 % test set.
 - Source: `taxi.csv` (10-minute `num_orders`, 1 Mar 2018 – 31 Aug 2018, n = 26 496).
 - Resample to hourly sums (n = 4 416).
 - Descriptive: mean ~84, median 78, max 462. Right-skewed with long right tail. Extremes dominate averages.
-- Peak definition (locked): any hour whose historical volume is in the top 10 % (≥ ~143) **or** whose absolute residual under the candidate model exceeds 50.
+- Peak definition: any hour whose volume is at least the 90th percentile of hourly orders on the pre-validation fit window, **or** whose absolute residual under the candidate model exceeds 50. The fit window is train before the last 10 % of train. Validation and test hours do not set that cutoff. A full-series percentile would let the hours being scored define their own peaks. A train-wide percentile would let the validation slice define the peaks used to score that same slice.
 
 ## In Scope
 - Chronological split: final ~441 hours as test.
