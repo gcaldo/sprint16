@@ -1,0 +1,48 @@
+@startuml
+title Differenced Linear Experiment — Activity
+
+skinparam activity {
+  BackgroundColor #E8F4FD
+  BorderColor #2E5A88
+  FontColor #1A1A1A
+}
+skinparam partition {
+  BackgroundColor #F7F7F7
+  BorderColor #888888
+}
+
+start
+
+:Load hourly series\n+ existing time/lag/rolling features;
+
+partition "Differencing" {
+  :Compute first difference\nof num_orders;
+  :Align feature matrix\nto differenced target;
+}
+
+partition "Fit & Recover Level" {
+  :Chronological split\n(final 10% holdout);
+  :Fit linear model\non differenced y;
+  :Invert difference\nto recover level forecasts;
+}
+
+partition "Diagnostics & Decision Diamond" {
+  :Compute level residuals\n(observed − inverted forecast);
+  :Residual diagnostics\n(curvature / fan-out,\nresidual skew,\npeak-hour MAD);
+
+  if (Reject differenced linear?\n(curvature/fan OR heavy skew\nOR peak MAD worse than best dummy)) then (yes)
+    :Record discarded\n(linear still inadequate);
+    note right
+      Fall back to TreeEnsemble
+      or retain least-bad linear
+      with residual-risk note
+    end note
+  else (no)
+    :Record accepted\n(differenced linear usable);
+  endif
+}
+
+:Write DecisionLog\n(including peak MAD\nand max positive residual);
+stop
+
+@enduml
